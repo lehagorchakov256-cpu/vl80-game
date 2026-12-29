@@ -11,7 +11,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install pygame pyinstaller
-      - run: pyinstaller --onefile --windowed --name VL80 main.py
+      - run: pyinstaller --onefile --windowed --name VL80 --add-data "vl80_green.png;." main.py
       - uses: actions/upload-artifact@v4
         with:
           name: VL80-exe
