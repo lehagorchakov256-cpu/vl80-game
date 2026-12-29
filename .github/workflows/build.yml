@@ -1,0 +1,18 @@
+name: Build VL80 EXE
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      - run: pip install pygame pyinstaller
+      - run: pyinstaller --onefile --windowed --name VL80 main.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VL80-exe
+          path: dist/VL80.exe
