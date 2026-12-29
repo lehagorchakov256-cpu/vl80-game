@@ -2,6 +2,7 @@ import pygame
 import sys
 import math
 import random
+import os
 
 try:
     import winsound
@@ -41,13 +42,57 @@ COL_RAIL = (180, 180, 185)
 COL_SLEEPER = (100, 60, 35)
 
 pygame.init()
+pygame.mixer.pre_init(44100, -16, 1, 512)
+try:
+    pygame.mixer.init()
+    MIXER = True
+except Exception:
+    MIXER = False
+
 scr = pygame.display.set_mode((W, H))
-pygame.display.set_caption("ВЛ80 — GTA5-style Top-Down Simulator")
+pygame.display.set_caption("ВЛ80 — Train Company + Кабина (V)")
 clk = pygame.time.Clock()
 f_sm = pygame.font.SysFont("Arial", 14)
 f_bg = pygame.font.SysFont("Arial", 26, bold=True)
 
 random.seed(1946)
+
+# ==================== ЗАГРУЗКА ТЕКСТУР ====================
+def load_img(name, size=None):
+    if os.path.exists(name):
+        try:
+            img = pygame.image.load(name).convert_alpha()
+            if size:
+                img = pygame.transform.scale(img, size)
+            return img
+        except Exception:
+            pass
+    return None
+
+# Твои текстуры (положи их рядом с main.py и назови так):
+# vl80_green.png  - зелёный атлас (второй лист)
+# vl80_interior.png - тёмный атлас интерьера
+# vl80_gray.png   - серый атлас
+# vl80_teal.png   - сине-зелёный атлас
+vl80_green = load_img("vl80_green.png")
+vl80_interior = load_img("vl80_interior.png")
+vl80_gray = load_img("vl80_gray.png")
+vl80_teal = load_img("vl80_teal.png")
+
+# Звук гудка (если положишь horn.wav рядом)
+horn_sound = None
+if MIXER and os.path.exists("horn.wav"):
+    try:
+        horn_sound = pygame.mixer.Sound("horn.wav")
+    except Exception:
+        horn_sound = None
+
+click_sound = None
+if MIXER and os.path.exists("click.wav"):
+    try:
+        click_sound = pygame.mixer.Sound("click.wav")
+    except Exception:
+        click_sound = None
 
 # ==================== КАРТА ====================
 def generate_map():
@@ -148,7 +193,6 @@ class Train:
 
         self.shake = min(1.0, abs(self.sp) / MAX_FWD) * 3.0
 
-        # Тихий стук колёс
         if abs(self.sp) > 0.8:
             self.click_t += dt
             interval = max(0.20, 0.80 - abs(self.sp) * 0.03)
@@ -159,8 +203,10 @@ class Train:
             self.click_t = 0
 
     def play_click(self):
-        """Тихий стук колёс: два коротких низких удара"""
-        if WS:
+        if click_sound:
+            click_sound.set_volume(0.3)
+            click_sound.play()
+        elif WS:
             try:
                 winsound.Beep(60, 40)
                 winsound.Beep(50, 50)
@@ -186,8 +232,10 @@ class Train:
 
 # ==================== ЗВУКИ ====================
 def play_horn():
-    """Мягкий двухтональный гудок ВЛ80"""
-    if WS:
+    if horn_sound:
+        horn_sound.set_volume(0.8)
+        horn_sound.play()
+    elif WS:
         try:
             winsound.Beep(200, 300)
             winsound.Beep(270, 200)
@@ -278,15 +326,54 @@ def draw_train(surface, tr, cam_x, cam_y, zoom):
     rect = rotated.get_rect(center=(int(sx), int(sy)))
     surface.blit(rotated, rect)
 
-def draw_hud(surface, tr):
+# ==================== ВИД ИЗ КАБИНЫ ====================
+def draw_cab(surface, tr):
+    # Верхняя и нижняя части
+    pygame.draw.rect(surface, (20, 35, 25), (0, 0, W, 100))
+    pygame.draw.rect(surface, (20, 35, 25), (0, H - 240, W, 240))
+    # Боковые стойки
+    pygame.draw.rect(surface, (20, 35, 25), (0, 0, 80, H))
+    pygame.draw.rect(surface, (20, 35, 25), (W - 80, 0, 80, H))
+
+    # Приборная панель
+    pygame.draw.rect(surface, (70, 80, 70), (0, H - 240, W, 240))
+    # Приборы (круглые)
+    def gauge(cx, cy, r, val, mx, lbl):
+        pygame.draw.circle(surface, (25, 25, 25), (cx, cy), r)
+        pygame.draw.circle(surface, (180, 180, 170), (cx, cy), r - 2)
+        pygame.draw.circle(surface, (240, 240, 235), (cx, cy), r - 6)
+        ang = math.radians(-120 + max(0, min(1, val / mx)) * 240 - 90)
+        pygame.draw.line(surface, (200, 40, 40), (cx, cy),
+                         (cx + math.cos(ang) * (r - 18), cy + math.sin(ang) * (r - 18)), 3)
+        pygame.draw.circle(surface, (40, 40, 40), (cx, cy), 6)
+        t = f_sm.render(lbl, True, (30, 30, 30))
+        surface.blit(t, (cx - t.get_width() // 2, cy + r + 2))
+
+    gy = H - 150
+    gauge(W // 2 - 300, gy, 40, abs(tr.sp) * 10, 100, "СКОР")
+    gauge(W // 2 - 200, gy, 40, abs(tr.sp) * 15, 300, "ТОК")
+    gauge(W // 2 - 100, gy, 40, 100 if tr.th > 0 else 0, 100, "ТЯГА")
+    gauge(W // 2, gy, 40, 100 if tr.br else 0, 100, "ТОРМ")
+    gauge(W // 2 + 100, gy, 40, 50, 100, "НАПР")
+
+    # Рукоятка
+    hx = W // 2 + 250
+    hy = H - 150 - tr.th * 30
+    pygame.draw.line(surface, (180, 180, 180), (hx, H - 100), (hx, int(hy)), 6)
+    pygame.draw.circle(surface, (200, 30, 30), (hx, int(hy)), 18)
+
+def draw_hud(surface, tr, cab_mode=False):
     kmh = abs(tr.sp) * 10
     t = f_bg.render(f"{kmh:5.1f} км/ч", True, (255, 255, 255))
     bg = pygame.Surface((t.get_width() + 30, t.get_height() + 10), pygame.SRCALPHA)
     bg.fill((0, 0, 0, 140))
     surface.blit(bg, (W // 2 - t.get_width() // 2 - 15, 8))
     surface.blit(t, (W // 2 - t.get_width() // 2, 12))
+    mode = "КАБИНА" if cab_mode else "КАРТА"
+    mode_t = f_sm.render(mode, True, (240, 240, 200))
+    surface.blit(mode_t, (20, 20))
     help_t = f_sm.render(
-        "W — вперёд | S — назад | Space — тормоз | H — гудок | колесо — зум | Esc — выход",
+        "W/S — тяга | Space — тормоз | H — гудок | V — кабина/карта | колесо — зум | Esc",
         True, (240, 240, 240))
     surface.blit(help_t, (W - help_t.get_width() - 20, H - 30))
 
@@ -296,6 +383,7 @@ def main():
     last = pygame.time.get_ticks() / 1000.0
     cam_x, cam_y = 0.0, 0.0
     zoom = 1.0
+    cab_mode = False
 
     while run:
         now = pygame.time.get_ticks() / 1000.0
@@ -308,6 +396,7 @@ def main():
             if e.type == pygame.KEYDOWN:
                 if e.key == pygame.K_ESCAPE: run = False
                 if e.key == pygame.K_h: play_horn()
+                if e.key == pygame.K_v: cab_mode = not cab_mode
             if e.type == pygame.MOUSEWHEEL:
                 zoom *= 1 + e.y * 0.1
                 zoom = max(0.5, min(2.5, zoom))
@@ -325,10 +414,13 @@ def main():
         cam_y += (target_cam_y - cam_y) * 0.1
 
         scr.fill((20, 20, 20))
-        draw_world(scr, cam_x, cam_y, zoom)
-        draw_rails(scr, cam_x, cam_y, zoom)
-        draw_train(scr, tr, cam_x, cam_y, zoom)
-        draw_hud(scr, tr)
+        if cab_mode:
+            draw_cab(scr, tr)
+        else:
+            draw_world(scr, cam_x, cam_y, zoom)
+            draw_rails(scr, cam_x, cam_y, zoom)
+            draw_train(scr, tr, cam_x, cam_y, zoom)
+        draw_hud(scr, tr, cab_mode)
 
         pygame.display.flip()
         clk.tick(FPS)
