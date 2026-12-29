@@ -2,6 +2,7 @@ import pygame
 import sys
 import math
 import random
+import time
 
 try:
     import winsound
@@ -12,13 +13,14 @@ except ImportError:
 # ==================== НАСТРОЙКИ ====================
 W, H = 1280, 720
 FPS = 60
-TILE = 32                  # размер тайла (пикселей)
-MAP_W, MAP_H = 200, 200    # карта в тайлах (6400x6400 мир)
-MAX_FWD = 22.0
-MAX_BACK = 6.0
-ACCEL = 0.05
-BRAKE = 0.18
-FRIC = 0.015
+TILE = 32
+MAP_W, MAP_H = 200, 200
+
+MAX_FWD = 18.0
+MAX_BACK = 5.0
+ACCEL = 0.045
+BRAKE = 0.16
+FRIC = 0.012
 
 # Тайлы
 T_GRASS = 0
@@ -26,61 +28,57 @@ T_FOREST = 1
 T_WATER = 2
 T_MOUNTAIN = 3
 T_SAND = 4
-T_RAIL = 5
 
 # Цвета
-COL_GRASS = (70, 120, 60)
-COL_FOREST = (30, 90, 40)
-COL_WATER = (60, 130, 200)
+COL_GRASS = (72, 122, 62)
+COL_FOREST = (34, 94, 44)
+COL_WATER = (58, 128, 200)
 COL_MOUNT = (130, 130, 140)
+COL_MOUNT_TOP = (230, 235, 240)
 COL_SAND = (210, 190, 130)
-COL_RAIL = (150, 150, 155)
-COL_SLEEPER = (100, 60, 35)
 COL_VL80 = (38, 92, 48)
 COL_VL80_DARK = (20, 55, 28)
 COL_RED = (200, 45, 40)
 COL_YELLOW = (230, 200, 50)
+COL_RAIL = (180, 180, 185)
+COL_SLEEPER = (100, 60, 35)
 
 pygame.init()
 scr = pygame.display.set_mode((W, H))
-pygame.display.set_caption("ВЛ80 — 2D Карта (Train Company style)")
+pygame.display.set_caption("ВЛ80 — GTA5-style Top-Down Simulator")
 clk = pygame.time.Clock()
 f_sm = pygame.font.SysFont("Arial", 14)
-f_md = pygame.font.SysFont("Arial", 18, bold=True)
 f_bg = pygame.font.SysFont("Arial", 26, bold=True)
 
 # ==================== ГЕНЕРАЦИЯ КАРТЫ ====================
 random.seed(1946)
 
 def generate_map():
-    """Создаёт карту: шум для лесов, гор, воды + рельсы"""
     m = [[T_GRASS for _ in range(MAP_W)] for _ in range(MAP_H)]
 
     # Леса (кластеры)
-    for _ in range(40):
+    for _ in range(30):
         cx, cy = random.randint(0, MAP_W), random.randint(0, MAP_H)
-        for y in range(cy - 15, cy + 15):
-            for x in range(cx - 15, cx + 15):
-                if 0 <= x < MAP_W and 0 <= y < MAP_H:
-                    if (x - cx) ** 2 + (y - cy) ** 2 < random.randint(120, 200):
-                        m[y][x] = T_FOREST
+        for y in range(max(0, cy - 12), min(MAP_H, cy + 12)):
+            for x in range(max(0, cx - 12), min(MAP_W, cx + 12)):
+                if (x - cx) ** 2 + (y - cy) ** 2 < random.randint(80, 160):
+                    m[y][x] = T_FOREST
 
     # Горы
-    for _ in range(15):
+    for _ in range(10):
         cx, cy = random.randint(0, MAP_W), random.randint(0, MAP_H)
-        for y in range(cy - 10, cy + 10):
-            for x in range(cx - 10, cx + 10):
-                if 0 <= x < MAP_W and 0 <= y < MAP_H:
-                    if (x - cx) ** 2 + (y - cy) ** 2 < random.randint(50, 100):
-                        m[y][x] = T_MOUNTAIN
+        for y in range(max(0, cy - 8), min(MAP_H, cy + 8)):
+            for x in range(max(0, cx - 8), min(MAP_W, cx + 8)):
+                if (x - cx) ** 2 + (y - cy) ** 2 < random.randint(40, 80):
+                    m[y][x] = T_MOUNTAIN
 
-    # Реки (извилистые)
+    # Реки (плавные)
     for _ in range(3):
         x = random.randint(20, MAP_W - 20)
         y = 0
         while y < MAP_H:
             m[y][x] = T_WATER
-            if random.random() < 0.3:
+            if random.random() < 0.35:
                 x += random.choice([-1, 0, 1])
                 x = max(5, min(MAP_W - 5, x))
             if random.random() < 0.5:
@@ -88,7 +86,7 @@ def generate_map():
                 if x - 1 >= 0: m[y][x - 1] = T_WATER
             y += 1
 
-    # Пляжи вокруг воды
+    # Пляжи
     for y in range(MAP_H):
         for x in range(MAP_W):
             if m[y][x] == T_GRASS:
@@ -97,62 +95,46 @@ def generate_map():
                     if 0 <= nx < MAP_W and 0 <= ny < MAP_H and m[ny][nx] == T_WATER:
                         m[y][x] = T_SAND
                         break
-
     return m
 
-# ==================== РЕЛЬСЫ ====================
+world_map = generate_map()
+
+# ==================== РЕЛЬСЫ (единая система) ====================
 def generate_rail():
-    """Генерирует путь железной дороги — прямые + плавные повороты"""
-    # Начинаем слева, идём вправо с небольшими изгибами
+    """Рельсовый путь — плавная кривая с поворотами"""
     rail = []
-    x, y = 5, MAP_H // 2
-    direction = 0  # 0=вправо, 1=вниз, 2=влево, 3=вверх
-    steps = 0
-
-    while x < MAP_W - 5 and steps < 2000:
+    x, y = 5.0, MAP_H / 2.0
+    dx, dy = 1.0, 0.0
+    for _ in range(1500):
         rail.append((x, y))
-        steps += 1
-
         # Плавные изменения направления
-        if random.random() < 0.05 and steps > 20:
-            if direction == 0:
-                if random.random() < 0.5:
-                    direction = 1  # поворот вниз
-                else:
-                    direction = 3  # вверх
-            elif direction == 1:
-                direction = 0
-            elif direction == 3:
-                direction = 0
-
-        # Движение
-        if direction == 0: x += 1
-        elif direction == 1: y += 1
-        elif direction == 2: x -= 1
-        elif direction == 3: y -= 1
-
-        # Если упёрлись в воду — поворачиваем
-        if not (0 <= x < MAP_W and 0 <= y < MAP_H):
+        if random.random() < 0.08:
+            angle = random.uniform(-0.8, 0.8)
+            ndx = dx * math.cos(angle) - dy * math.sin(angle)
+            ndy = dx * math.sin(angle) + dy * math.cos(angle)
+            # больше вправо
+            ndx = max(0.5, ndx)
+            L = math.hypot(ndx, ndy)
+            dx, dy = ndx / L, ndy / L
+        x += dx * 0.4
+        y += dy * 0.4
+        if x > MAP_W - 5 or y < 5 or y > MAP_H - 5:
             break
-        if y < 5 or y > MAP_H - 5:
-            direction = 0
-
     return rail
 
-world_map = generate_map()
 rail_path = generate_rail()
 
-# Проверяем/строим рельсы на карте
+# Добавляем рельсы на карту
+rail_set = set()
 for (rx, ry) in rail_path:
-    if 0 <= rx < MAP_W and 0 <= ry < MAP_H:
-        if world_map[ry][rx] == T_WATER:
-            world_map[ry][rx] = T_RAIL  # мост
-        else:
-            world_map[ry][rx] = T_RAIL
+    ix, iy = int(rx), int(ry)
+    if 0 <= ix < MAP_W and 0 <= iy < MAP_H:
+        world_map[iy][ix] = T_WATER if world_map[iy][ix] == T_WATER else world_map[iy][ix]
+        rail_set.add((ix, iy))
 
-# ==================== СТАНЦИИ ====================
+# Станции
 stations = []
-for i in range(10, len(rail_path) - 10, 25):
+for i in range(20, len(rail_path) - 20, 60):
     rx, ry = rail_path[i]
     stations.append((rx, ry, f"Ст. {len(stations) + 1}"))
 
@@ -160,12 +142,14 @@ for i in range(10, len(rail_path) - 10, 25):
 class Train:
     def __init__(self, rail):
         self.rail = rail
-        self.rail_idx = 0.0      # позиция вдоль рельсы
-        self.sp = 0.0            # скорость (тайлы/сек)
+        self.rail_idx = 0.0
+        self.sp = 0.0
         self.th = 0
         self.br = False
         self.shake = 0.0
         self.click_t = 0.0
+        self.double_click = False
+        self.horn_playing = False
 
     def update(self, dt):
         if self.th > 0:
@@ -183,9 +167,7 @@ class Train:
             elif self.sp < 0:
                 self.sp = min(self.sp + FRIC * dt * 60, 0)
 
-        # Двигаемся по рельсе
         self.rail_idx += self.sp * dt
-
         if self.rail_idx < 0:
             self.rail_idx = 0
             self.sp = 0
@@ -193,21 +175,29 @@ class Train:
             self.rail_idx = len(self.rail) - 1
             self.sp = 0
 
-        self.shake = min(1.0, abs(self.sp) / MAX_FWD) * 2.0
+        self.shake = min(1.0, abs(self.sp) / MAX_FWD) * 3.0
 
-        # Стук колёс
-        if abs(self.sp) > 0.5:
+        # Реалистичный стук колёс (тук-тук)
+        if abs(self.sp) > 0.8:
             self.click_t += dt
-            if self.click_t >= max(0.15, 0.6 - abs(self.sp) * 0.01):
-                if WS:
-                    try: winsound.Beep(85, 25)
-                    except: pass
+            interval = max(0.18, 0.7 - abs(self.sp) * 0.025)
+            if self.click_t >= interval:
+                self.play_click()
                 self.click_t = 0
         else:
             self.click_t = 0
 
+    def play_click(self):
+        """Двойной стук колёс на стыке рельсов"""
+        if not WS:
+            return
+        try:
+            winsound.Beep(85, 30)
+            winsound.Beep(70, 30)
+        except:
+            pass
+
     def get_pos(self):
-        """Позиция поезда в тайлах (float)"""
         i = int(self.rail_idx)
         if i >= len(self.rail) - 1:
             return self.rail[-1]
@@ -217,7 +207,6 @@ class Train:
         return (x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
 
     def get_angle(self):
-        """Направление поезда"""
         i = int(self.rail_idx)
         if i >= len(self.rail) - 1:
             return 0
@@ -225,45 +214,77 @@ class Train:
         x2, y2 = self.rail[i + 1]
         return math.atan2(y2 - y1, x2 - x1)
 
+# ==================== ЗВУКИ ====================
+def play_horn():
+    """Двухтональный гудок ВЛ80 с эхом"""
+    if not WS:
+        return
+    try:
+        # Основной тон (низкий) + высокий + эхо
+        winsound.Beep(180, 250)
+        winsound.Beep(240, 250)
+        winsound.Beep(180, 600)
+        winsound.Beep(150, 300)
+    except:
+        pass
+
 # ==================== ОТРИСОВКА ====================
-def draw_tile(surface, tile, x, y, size):
+def draw_tile(surface, tile, sx, sy, size, screen_pos):
     if tile == T_GRASS:
-        pygame.draw.rect(surface, COL_GRASS, (x, y, size, size))
-        # трава — пятнышки
-        r = random.Random(x * 31 + y * 17)
+        pygame.draw.rect(surface, COL_GRASS, (sx, sy, size, size))
+        r = random.Random(screen_pos[0] * 31 + screen_pos[1] * 17)
         for _ in range(3):
-            px = x + r.randint(2, size - 4)
-            py = y + r.randint(2, size - 4)
-            pygame.draw.circle(surface, (80, 135, 70), (px, py), 2)
+            px = sx + r.randint(2, size - 4)
+            py = sy + r.randint(2, size - 4)
+            pygame.draw.circle(surface, (85, 135, 75), (px, py), 2)
     elif tile == T_FOREST:
-        pygame.draw.rect(surface, COL_GRASS, (x, y, size, size))
-        pygame.draw.circle(surface, COL_FOREST, (x + size // 2, y + size // 2), size // 2)
-        pygame.draw.circle(surface, (20, 70, 30), (x + size // 2, y + size // 2), size // 3)
+        pygame.draw.rect(surface, COL_GRASS, (sx, sy, size, size))
+        pygame.draw.circle(surface, COL_FOREST, (sx + size // 2, sy + size // 2), size // 2)
+        pygame.draw.circle(surface, (20, 70, 30), (sx + size // 2, sy + size // 2), size // 3)
     elif tile == T_WATER:
-        pygame.draw.rect(surface, COL_WATER, (x, y, size, size))
-        pygame.draw.line(surface, (100, 170, 230), (x, y + size // 2), (x + size // 2, y + size // 2), 1)
-        pygame.draw.line(surface, (40, 100, 170), (x + size // 2, y + size // 2), (x + size, y + size // 2), 1)
+        pygame.draw.rect(surface, COL_WATER, (sx, sy, size, size))
+        pygame.draw.line(surface, (100, 170, 230), (sx, sy + size // 2), (sx + size // 2, sy + size // 2), 1)
     elif tile == T_MOUNTAIN:
-        pygame.draw.rect(surface, COL_GRASS, (x, y, size, size))
-        pts = [(x + size // 2, y + 4),
-               (x + 4, y + size - 4),
-               (x + size - 4, y + size - 4)]
+        pygame.draw.rect(surface, COL_GRASS, (sx, sy, size, size))
+        pts = [(sx + size // 2, sy + 4),
+               (sx + 4, sy + size - 4),
+               (sx + size - 4, sy + size - 4)]
         pygame.draw.polygon(surface, COL_MOUNT, pts)
-        pygame.draw.polygon(surface, (230, 235, 240),
-                            [(x + size // 2, y + 4),
-                             (x + size // 2 - 5, y + 14),
-                             (x + size // 2 + 5, y + 14)])
+        pygame.draw.polygon(surface, COL_MOUNT_TOP,
+                            [(sx + size // 2, sy + 4),
+                             (sx + size // 2 - 5, sy + 14),
+                             (sx + size // 2 + 5, sy + 14)])
     elif tile == T_SAND:
-        pygame.draw.rect(surface, COL_SAND, (x, y, size, size))
-    elif tile == T_RAIL:
-        pygame.draw.rect(surface, COL_GRASS, (x, y, size, size))
-        pygame.draw.rect(surface, COL_SLEEPER, (x + 4, y + size // 2 - 2, size - 8, 4))
-        pygame.draw.line(surface, COL_RAIL, (x, y + size // 2 - 4), (x + size, y + size // 2 - 4), 2)
-        pygame.draw.line(surface, COL_RAIL, (x, y + size // 2 + 4), (x + size, y + size // 2 + 4), 2)
+        pygame.draw.rect(surface, COL_SAND, (sx, sy, size, size))
+
+def draw_rails(surface, cam_x, cam_y, zoom):
+    """Рисует рельсы поверх карты по пути rail_path"""
+    tile_size = TILE * zoom
+    for i in range(len(rail_path) - 1):
+        x1, y1 = rail_path[i]
+        x2, y2 = rail_path[i + 1]
+        sx1 = x1 * tile_size - cam_x
+        sy1 = y1 * tile_size - cam_y
+        sx2 = x2 * tile_size - cam_x
+        sy2 = y2 * tile_size - cam_y
+        # Пропускаем далёкие
+        if (sx1 < -50 and sx2 < -50) or (sx1 > W + 50 and sx2 > W + 50):
+            continue
+        if (sy1 < -50 and sy2 < -50) or (sy1 > H + 50 and sy2 > H + 50):
+            continue
+        # Шпалы
+        mx = (sx1 + sx2) / 2
+        my = (sy1 + sy2) / 2
+        pygame.draw.line(surface, COL_SLEEPER,
+                         (sx1, sy1), (sx2, sy2), max(4, int(6 * zoom)))
+        # Рельсы
+        pygame.draw.line(surface, COL_RAIL,
+                         (sx1, sy1 - 2 * zoom), (sx2, sy2 - 2 * zoom), max(1, int(1.5 * zoom)))
+        pygame.draw.line(surface, COL_RAIL,
+                         (sx1, sy1 + 2 * zoom), (sx2, sy2 + 2 * zoom), max(1, int(1.5 * zoom)))
 
 def draw_world(surface, cam_x, cam_y, zoom):
-    """Рисует видимую область карты"""
-    tile_size = int(TILE * zoom)
+    tile_size = TILE * zoom
     start_x = max(0, int(cam_x // tile_size) - 2)
     start_y = max(0, int(cam_y // tile_size) - 2)
     end_x = min(MAP_W, int((cam_x + W) // tile_size) + 2)
@@ -274,87 +295,72 @@ def draw_world(surface, cam_x, cam_y, zoom):
             tile = world_map[ty][tx]
             sx = int(tx * tile_size - cam_x)
             sy = int(ty * tile_size - cam_y)
-            draw_tile(surface, tile, sx, sy, tile_size)
+            draw_tile(surface, tile, sx, sy, tile_size, (tx, ty))
 
-def draw_train_topdown(surface, tr, cam_x, cam_y, zoom):
-    """Рисует ВЛ80 вид сверху"""
+def draw_train(surface, tr, cam_x, cam_y, zoom):
+    """Рисует ВЛ80 сверху, строго на рельсах"""
     px, py = tr.get_pos()
     angle = tr.get_angle()
-
     tile_size = TILE * zoom
     sx = px * tile_size - cam_x
     sy = py * tile_size - cam_y
 
-    # Локомотив (прямоугольник повёрнутый)
-    train_w = tile_size * 1.5
-    train_h = tile_size * 0.6
+    # Тряска
+    if tr.shake > 0.3:
+        sx += random.uniform(-tr.shake, tr.shake)
+        sy += random.uniform(-tr.shake, tr.shake)
 
-    # Основа
-    surf = pygame.Surface((int(train_w), int(train_h)), pygame.SRCALPHA)
+    # Размер поезда
+    tw = tile_size * 2.2
+    th = tile_size * 0.9
+
+    surf = pygame.Surface((int(tw), int(th)), pygame.SRCALPHA)
     # Корпус
-    pygame.draw.rect(surf, COL_VL80, (0, 0, int(train_w), int(train_h)), border_radius=4)
-    pygame.draw.rect(surf, COL_VL80_DARK, (0, 0, int(train_w), int(train_h)), 2, border_radius=4)
+    pygame.draw.rect(surf, COL_VL80, (0, 0, int(tw), int(th)), border_radius=4)
+    pygame.draw.rect(surf, COL_VL80_DARK, (0, 0, int(tw), int(th)), 2, border_radius=4)
     # Красная полоса
-    pygame.draw.rect(surf, COL_RED, (train_w * 0.7, 0, train_w * 0.1, train_h))
+    pygame.draw.rect(surf, COL_RED, (tw * 0.75, 0, tw * 0.08, th))
     # Жёлтая
-    pygame.draw.rect(surf, COL_YELLOW, (train_w * 0.7, train_h * 0.6, train_w * 0.1, train_h * 0.2))
+    pygame.draw.rect(surf, COL_YELLOW, (tw * 0.75, th * 0.6, tw * 0.08, th * 0.2))
     # Фары
-    pygame.draw.circle(surf, (255, 240, 150), (int(train_w * 0.08), int(train_h * 0.25)), 3)
-    pygame.draw.circle(surf, (255, 240, 150), (int(train_w * 0.08), int(train_h * 0.75)), 3)
+    pygame.draw.circle(surf, (255, 240, 150), (int(tw * 0.06), int(th * 0.3)), max(2, int(th * 0.1)))
+    pygame.draw.circle(surf, (255, 240, 150), (int(tw * 0.06), int(th * 0.7)), max(2, int(th * 0.1)))
     # Окна кабины
-    pygame.draw.rect(surf, (150, 200, 230), (int(train_w * 0.1), int(train_h * 0.2),
-                                             int(train_w * 0.15), int(train_h * 0.6)))
+    pygame.draw.rect(surf, (150, 200, 230), (int(tw * 0.08), int(th * 0.25),
+                                             int(tw * 0.12), int(th * 0.5)))
+    # Окна вагона
+    for i in range(3):
+        pygame.draw.rect(surf, (150, 200, 230),
+                         (int(tw * 0.28 + i * tw * 0.15), int(th * 0.3),
+                          int(tw * 0.08), int(th * 0.4)))
+    # Токоприёмник
+    pygame.draw.line(surf, (80, 80, 80),
+                     (int(tw * 0.6), int(th * 0.2)),
+                     (int(tw * 0.65), int(th * 0.05)), 2)
+    pygame.draw.line(surf, (80, 80, 80),
+                     (int(tw * 0.65), int(th * 0.05)),
+                     (int(tw * 0.75), int(th * 0.05)), 2)
 
-    # Поворот по углу
     rotated = pygame.transform.rotate(surf, -math.degrees(angle))
     rect = rotated.get_rect(center=(int(sx), int(sy)))
     surface.blit(rotated, rect)
 
-    # Дым/искры при скорости
-    if abs(tr.sp) > 2:
-        for _ in range(2):
-            dx = random.randint(-20, 20)
-            dy = random.randint(-20, 20)
-            pygame.draw.circle(surface, (200, 200, 200),
-                               (int(sx) + dx, int(sy) + dy),
-                               random.randint(1, 3))
-
 def draw_hud(surface, tr):
-    kmh = abs(tr.sp) * 10  # условный масштаб
+    kmh = abs(tr.sp) * 10
     t = f_bg.render(f"{kmh:5.1f} км/ч", True, (255, 255, 255))
     bg = pygame.Surface((t.get_width() + 30, t.get_height() + 10), pygame.SRCALPHA)
     bg.fill((0, 0, 0, 140))
     surface.blit(bg, (W // 2 - t.get_width() // 2 - 15, 8))
     surface.blit(t, (W // 2 - t.get_width() // 2, 12))
 
-    # Позиция
     px, py = tr.get_pos()
-    pos_txt = f_sm.render(f"X: {px:.0f}  Y: {py:.0f}  |  След. станция: {get_next_station(px, py)}", True, (240, 240, 240))
+    pos_txt = f_sm.render(f"X: {px:.0f}  Y: {py:.0f}", True, (240, 240, 240))
     surface.blit(pos_txt, (20, H - 30))
 
     help_t = f_sm.render(
-        "W — вперёд | S — назад | Space — тормоз | H — гудок | +/- — зум | Esc — выход",
+        "W — вперёд | S — назад | Space — тормоз | H — гудок | Q/E — поворот камеры | +/- — зум | Esc — выход",
         True, (240, 240, 240))
     surface.blit(help_t, (W - help_t.get_width() - 20, H - 30))
-
-def get_next_station(px, py):
-    best = None
-    best_d = 1e9
-    for sx, sy, name in stations:
-        d = (sx - px) ** 2 + (sy - py) ** 2
-        if 0 < d < best_d:
-            best_d = d
-            best = name
-    return best or "—"
-
-# ==================== ЗВУКИ ====================
-def horn():
-    if WS:
-        try:
-            winsound.Beep(220, 200)
-            winsound.Beep(330, 200)
-            winsound.Beep(220, 400)
-        except: pass
 
 # ==================== ГЛАВНЫЙ ЦИКЛ ====================
 def main():
@@ -362,9 +368,10 @@ def main():
     run = True
     last = pygame.time.get_ticks() / 1000.0
 
-    # Камера следует за поездом
-    cam_x, cam_y = 0, 0
+    # Камера GTA5-style: сверху под углом, с поворотом
+    cam_x, cam_y = 0.0, 0.0
     zoom = 1.0
+    cam_angle = 0.0  # угол поворота камеры
 
     while run:
         now = pygame.time.get_ticks() / 1000.0
@@ -376,16 +383,18 @@ def main():
                 run = False
             if e.type == pygame.KEYDOWN:
                 if e.key == pygame.K_ESCAPE: run = False
-                if e.key == pygame.K_h: horn()
-                if e.key in (pygame.K_EQUALS, pygame.K_PLUS): zoom *= 1.1
-                if e.key == pygame.K_MINUS: zoom /= 1.1
+                if e.key == pygame.K_h: play_horn()
             if e.type == pygame.MOUSEWHEEL:
                 zoom *= 1 + e.y * 0.1
-                zoom = max(0.4, min(3.0, zoom))
+                zoom = max(0.5, min(2.5, zoom))
 
         keys = pygame.key.get_pressed()
         tr.th = 1 if keys[pygame.K_w] else (-1 if keys[pygame.K_s] else 0)
         tr.br = keys[pygame.K_SPACE]
+
+        # Поворот камеры
+        if keys[pygame.K_q]: cam_angle -= 2
+        if keys[pygame.K_e]: cam_angle += 2
 
         tr.update(dt)
 
@@ -400,7 +409,8 @@ def main():
         # Отрисовка
         scr.fill((20, 20, 20))
         draw_world(scr, cam_x, cam_y, zoom)
-        draw_train_topdown(scr, tr, cam_x, cam_y, zoom)
+        draw_rails(scr, cam_x, cam_y, zoom)
+        draw_train(scr, tr, cam_x, cam_y, zoom)
         draw_hud(scr, tr)
 
         pygame.display.flip()
